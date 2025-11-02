@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Travel Itinerary Builder</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font (Sans-serif default) -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Noto+Serif:wght@400;700&display=swap" rel="stylesheet">
+    <!-- Required Libraries for PDF Generation -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        /* Custom Styles for Printing and Layout */
+        body { font-family: 'Inter', sans-serif; background-color: #f7f7f9; }
+        .editable-content { min-height: 1.25rem; }
+        .itinerary-section {
+            padding: 1rem;
+            border-radius: 0.5rem;
+            margin-bottom: 1rem;
+            background-color: white;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+            transition: all 0.3s ease-in-out;
+        }
+        .policy-editor {
+            min-height: 50px;
+            padding: 0.75rem;
+            border: 1px solid #e5e7eb;
+            border-radius: 0.375rem;
+            transition: border-color 0.2s;
+        }
+        .policy-editor:focus {
+            outline: none;
+            border-color: var(--primary-color);
+        }
+        /* Style for PDF view - ensures full content is captured */
+        @media print {
+            body { background-color: white !important; }
+            #controls { display: none !important; }
+            .itinerary-container {
+                box-shadow: none !important;
+                border: none !important;
+                margin: 0 !important;
+                width: 100% !important;
+            }
+        }
+        /* Custom Property for Theme Color */
+        :root {
+            --primary-color: #3b82f6; /* Default: Blue-500 */
+        }
+        .bg-primary { background-color: var(--primary-color); }
+        .text-primary { color: var(--primary-color); }
+        .border-primary { border-color: var(--primary-color); }
+
+        /* Custom Watermark Style */
+        #itineraryContent::after {
+            content: "";
+            background-image: var(--watermark-image-url, none);
+            background-repeat: no-repeat;
+            background-size: 150px;
+            background-position: center;
+            opacity: 0.1;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            position: absolute;
+            width: 80%;
+            height: 80%;
+            z-index: 0;
+            pointer-events: none;
+        }
+        .editable-header-logo {
+            cursor: pointer;
+            transition: transform 0.2s;
+        }
+        .editable-header-logo:hover {
+            transform: scale(1.05);
+        }
+
+        /* --- THEME CUSTOMIZATION (Feature 3) --- */
+
+        /* Minimal Theme (Default) */
+        .theme-minimal { background-color: #ffffff; }
+
+        /* Modern Theme */
+        .theme-modern {
+            background-color: #f0f3f6;
+            padding: 2rem;
+            border-radius: 1rem;
+        }
+        .theme-modern .itinerary-section {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.05);
+            border-left: 5px solid var(--primary-color);
+        }
+        .theme-modern h1, .theme-modern h2 {
+            text-transform: uppercase;
+        }
+
+        /* Classic Theme */
+        .theme-classic {
+            background-color: #fafafa;
+            border: 1px solid #ddd;
+            font-family: 'Noto Serif', serif; /* Custom Font */
+        }
+        .theme-classic h1, .theme-classic h2 {
+            font-family: 'Noto Serif', serif;
+            font-weight: 700;
+            color: #333;
+        }
+        .theme-classic .itinerary-section {
+            border: 1px dashed var(--primary-color);
+            box-shadow: none;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Firebase Initialization -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, collection, query, onSnapshot, updateDoc, deleteDoc, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- GLOBAL FIREBASE SETUP ---
+        setLogLevel('Debug');
+        
+        // FIX 1: Define appId on the window object to make it globally accessible
+        window.appId = typeof __app_id !== 'undefined' ? __app_id : 'itinerary-builder-default';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+
+        if (firebaseConfig) {
+            window.app = initializeApp(firebaseConfig);
+            window.db = getFirestore(window.app);
+            window.auth = getAuth(window.app);
+            
+            // Expose Firestore functions globally
+            window.doc = doc;
+            window.getDoc = getDoc;
+            window.setDoc = setDoc;
+            window.collection = collection;
+            window.query = query;
+            window.onSnapshot = onSnapshot;
+            window.updateDoc = updateDoc;
+            window.deleteDoc = deleteDoc;
+
+        } else {
+            console.error("Firebase configuration not found. Data saving will be disabled.");
+        }
+
+        // FIX 2: Define currentUserId on the window object to make it globally accessible
+        window.currentUserId = 'anonymous';
+        window.isAuthReady = false;
+
+        onAuthStateChanged(window.auth, async (user) => {
+            if (user) {
+                window.currentUserId = user.uid; // Update the global variable
+            } else {
+                // Anonymous sign-in if no token is provided (local testing)
+                if (typeof __initial_auth_token === 'undefined') {
+                    await signInAnonymously(window.auth);
+                }
+            }
+            window.isAuthReady = true;
+            // Proceed to initialize the app functionality
+            window.initializeApp();
+        });
+
+        // Use custom token if available (Canvas environment)
+        if (firebaseConfig && typeof __initial_auth_token !== 'undefined') {
+            signInWithCustomToken(window.auth, __initial_auth_token).catch(e => {
+                console.error("Custom token sign-in failed:", e);
+                // Fallback to anonymous if custom token fails
+                signInAnonymously(window.auth);
+            });
+        }
+    </script>
+
+    <!-- Main App Layout -->
+    <div class="max-w-7xl mx-auto p-4 md:p-8">
+        <div id="controls" class="mb-6 sticky top-0 bg-white z-10 p-4 rounded-lg shadow-xl flex flex-wrap items-center justify-between gap-4">
+            <h1 class="text-2xl font-bold text-gray-800">Itinerary Builder</h1>
+            <div class="flex flex-wrap items-center gap-3">
+                
+                <!-- Theme Color (Feature 3) -->
+                <input type="color" id="colorPicker" value="#3b82f6" title="Change Theme Color" class="w-8 h-8 rounded-full border-none cursor-pointer">
+
+                <!-- Theme Template (Feature 3) -->
+                <select id="themeSelector" onchange="changeTheme(this.value)" class="p-2 border rounded-lg text-sm bg-gray-50">
+                    <option value="minimal">Minimal Theme</option>
+                    <option value="modern">Modern Theme</option>
+                    <option value="classic">Classic Theme</option>
+                </select>
+
+                <!-- Actions -->
+                <button id="addDayBtn" class="bg-primary text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:opacity-90 transition duration-150">
+                    + Add Day
+                </button>
+                <button id="saveBtn" class="bg-green-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-green-600 transition duration-150">
+                    Save Itinerary
+                </button>
+                <button id="pdfBtn" class="bg-red-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-red-600 transition duration-150">
+                    Download PDF
+                </button>
+            </div>
+        </div>
+
+        <!-- RICH TEXT TOOLBAR (Feature 2) -->
+        <div id="textToolbar" class="bg-white p-3 mb-4 rounded-lg shadow-md sticky top-[80px] z-10 hidden">
+            <div class="flex flex-wrap items-center gap-2">
+                <button onclick="applyStyle('bold')" title="Bold" class="p-2 bg-gray-100 rounded hover:bg-gray-200 font-bold">B</button>
+                <button onclick="applyStyle('italic')" title="Italic" class="p-2 bg-gray-100 rounded hover:bg-gray-200 italic">I</button>
+                <button onclick="applyStyle('underline')" title="Underline" class="p-2 bg-gray-100 rounded hover:bg-gray-200 underline">U</button>
+                
+                <input type="color" id="fontColorPicker" onchange="applyStyle('forecolor', this.value)" title="Text Color" class="w-8 h-8 rounded border-none cursor-pointer">
+                
+                <select onchange="applyStyle('fontname', this.value)" class="p-1 border rounded text-sm bg-gray-50">
+                    <option value="Inter, sans-serif">Sans-serif (Inter)</option>
+                    <option value="Noto Serif, serif">Serif (Noto Serif)</option>
+                    <option value="monospace">Monospace</option>
+                </select>
+                
+                <select onchange="applyStyle('fontsize', this.value)" class="p-1 border rounded text-sm bg-gray-50">
+                    <option value="2">Small</option>
+                    <option value="3" selected>Medium</option>
+                    <option value="5">Large</option>
+                </select>
+            </div>
+        </div>
+        
+        <!-- Itinerary Content Area (Main editable/printable structure) -->
+        <div id="itineraryContent" class="itinerary-container bg-white p-6 md:p-12 relative rounded-lg shadow-2xl min-h-[800px] theme-minimal">
+
+            <!-- COMPANY HEADER & TRIP TITLE -->
+            <header class="flex justify-between items-center mb-6 border-b-2 border-primary pb-4">
+                <div class="flex items-center gap-4">
+                    <!-- Company Logo (Clickable for input, Feature 1) -->
+                    <img id="companyLogo" src="https://placehold.co/100x40/3b82f6/ffffff?text=Your+Logo" alt="Company Logo"
+                         class="h-10 w-auto editable-header-logo rounded-md" onclick="document.getElementById('logoFileInput').click()">
+                    <!-- Hidden input for file upload (Feature 1) -->
+                    <input type="file" id="logoFileInput" accept="image/*" class="hidden"
+                           onchange="handleLogoUpload(this.files)">
+                    <p class="text-xs text-gray-500">Click logo to upload/change.</p>
+                </div>
+                <!-- Watermark Logo Editor (Feature 1) -->
+                <div class="text-right flex items-center gap-2">
+                    <label for="watermarkFileInput" class="text-sm font-medium text-gray-700 cursor-pointer p-1 border rounded-md hover:bg-gray-100">
+                        Upload Watermark
+                    </label>
+                    <input type="file" id="watermarkFileInput" accept="image/*" class="hidden" onchange="handleWatermarkUpload(this.files)">
+                </div>
+            </header>
+
+            <h1 id="tripTitle" contenteditable="true" class="text-4xl font-extrabold text-gray-900 mb-8 editable-content focus:outline-none">
+                <span class="text-primary">Customizable</span> Adventure Itinerary
+            </h1>
+
+            <!-- GUEST AND TRIP DETAILS -->
+            <div class="itinerary-section grid grid-cols-1 md:grid-cols-3 gap-6">
+                <!-- Trip Summary -->
+                <div class="col-span-1 md:col-span-1">
+                    <h2 class="text-lg font-semibold border-b border-gray-200 pb-2 mb-3 text-primary">TRIP SUMMARY</h2>
+                    <p class="mb-2"><span class="font-medium">Dates:</span> <span contenteditable="true" class="editable-content" data-placeholder="e.g., Dec 1 - Dec 10, 2025">Dec 1 - Dec 10, 2025</span></p>
+                    <p class="mb-2"><span class="font-medium">Duration:</span> <span contenteditable="true" class="editable-content" data-placeholder="e.g., 10 Days / 9 Nights">10 Days / 9 Nights</span></p>
+                    <p class="mb-2"><span class="font-medium">Pickup:</span> <span contenteditable="true" class="editable-content" data-placeholder="e.g., Rome FCO Airport">Rome FCO Airport</span></p>
+                    <p class="mb-2"><span class="font-medium">Dropoff:</span> <span contenteditable="true" class="editable-content" data-placeholder="e.g., Venice Marco Polo">Venice Marco Polo</span></p>
+                </div>
+
+                <!-- Guest Details -->
+                <div class="col-span-1 md:col-span-2">
+                    <h2 class="text-lg font-semibold border-b border-gray-200 pb-2 mb-3 text-primary">GUEST DETAILS</h2>
+                    <div class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                        <p><span class="font-medium">Guest Name:</span> <span contenteditable="true" class="editable-content" data-placeholder="John Doe">John Doe</span></p>
+                        <p><span class="font-medium">Contact:</span> <span contenteditable="true" class="editable-content" data-placeholder="+1 555-123-4567">+1 555-123-4567</span></p>
+                        <p><span class="font-medium">Adults:</span> <span contenteditable="true" class="editable-content" data-placeholder="2">2</span></p>
+                        <p><span class="font-medium">Kids (&lt;5):</span> <span contenteditable="true" class="editable-content" data-placeholder="1">1</span></p>
+                        <p><span class="font-medium">Kids (&gt;5):</span> <span contenteditable="true" class="editable-content" data-placeholder="0">0</span></p>
+                        <p><span class="font-medium">Rooms:</span> <span contenteditable="true" class="editable-content" data-placeholder="1 Double">1 Double</span></p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- DAY-WISE ITINERARY TABLE -->
+            <h2 class="text-2xl font-bold mt-8 mb-4 text-primary">DAY-WISE ITINERARY</h2>
+            <div class="itinerary-section overflow-x-auto">
+                <table id="itineraryTable" class="min-w-full divide-y divide-gray-200">
+                    <thead class="bg-gray-50">
+                        <tr>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-[10%]">Day</th>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-[15%]">Date</th>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-[35%]">Hotel/Accommodation</th>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-[40%]">Sightseeing/Activities</th>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-[5%]"></th>
+                        </tr>
+                    </thead>
+                    <tbody id="itineraryBody" class="bg-white divide-y divide-gray-200">
+                        <!-- Itinerary Rows are injected here -->
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- IMAGE INSERTION SECTION -->
+            <div class="itinerary-section mt-8">
+                <h2 class="text-2xl font-bold mb-4 text-primary">TRIP VISUALS</h2>
+                <div class="p-4 border-2 border-dashed rounded-lg border-gray-300">
+                    <p class="text-sm text-gray-500 mb-2">Image Slot: Upload a local image or paste a URL below.</p>
+                    <input type="file" id="imageInsertFileInput" accept="image/*" class="w-full p-2 border rounded-md mb-2 focus:ring-primary focus:border-primary">
+                    <input type="url" id="imageInsertUrl" placeholder="OR paste an Image URL (e.g., https://placehold.co/800x200)"
+                           class="w-full p-2 border rounded-md mb-2 focus:ring-primary focus:border-primary">
+                    <button onclick="insertImage()" class="bg-primary text-white text-sm py-1.5 px-3 rounded-md hover:opacity-90 transition">
+                        Insert Image Below
+                    </button>
+                    <!-- Container for inserted images -->
+                    <div id="imageContainer" class="mt-4 flex flex-col items-center gap-4">
+                        <!-- Images will appear here -->
+                    </div>
+                </div>
+            </div>
+
+
+            <!-- POLICIES & FINANCIALS -->
+            <div class="mt-8 grid grid-cols-1 md:grid-cols-2 gap-6">
+
+                <div class="itinerary-section col-span-1">
+                    <h2 class="text-lg font-semibold border-b border-gray-200 pb-2 mb-3 text-primary">INCLUSIONS & EXCLUSIONS</h2>
+                    <p class="font-medium mt-4 mb-2">Inclusions:</p>
+                    <div id="inclusions" contenteditable="true" class="policy-editor editable-content" data-placeholder="e.g. Daily breakfast, all transfers, sightseeing tickets."></div>
+
+                    <p class="font-medium mt-4 mb-2">Exclusions:</p>
+                    <div id="exclusions" contenteditable="true" class="policy-editor editable-content" data-placeholder="e.g. Lunch and dinner, personal expenses, international flights."></div>
+                </div>
+
+                <div class="itinerary-section col-span-1">
+                    <h2 class="text-lg font-semibold border-b border-gray-200 pb-2 mb-3 text-primary">POLICIES</h2>
+                    <p class="font-medium mt-4 mb-2">Hotel Policy:</p>
+                    <div id="hotelPolicy" contenteditable="true" class="policy-editor editable-content" data-placeholder="Standard check-in/out times."></div>
+
+                    <p class="font-medium mt-4 mb-2">Cancellation Policy:</p>
+                    <div id="cancellationPolicy" contenteditable="true" class="policy-editor editable-content" data-placeholder="Free cancellation up to 30 days prior to travel."></div>
+
+                    <p class="font-medium mt-4 mb-2">Terms and Conditions:</p>
+                    <div id="terms" contenteditable="true" class="policy-editor editable-content" data-placeholder="Please read all terms carefully."></div>
+                </div>
+
+                <div class="itinerary-section col-span-2">
+                    <h2 class="text-lg font-semibold border-b border-gray-200 pb-2 mb-3 text-primary">PAYMENT & VEHICLE DETAILS</h2>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div>
+                            <p class="font-medium mb-2">Vehicle Policy:</p>
+                            <div id="vehiclePolicy" contenteditable="true" class="policy-editor editable-content" data-placeholder="Dedicated driver for 8 hours per day."></div>
+                        </div>
+                        <div>
+                            <p class="font-medium mb-2">Payment Details:</p>
+                            <div id="paymentDetails" contenteditable="true" class="policy-editor editable-content" data-placeholder="Account: XXXX, Swift: YYYY. 50% deposit required."></div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- FOOTER -->
+            <footer class="mt-8 pt-4 border-t-2 border-primary text-center text-sm text-gray-500">
+                <div id="footerContent" contenteditable="true" class="editable-content" data-placeholder="Contact us at: travel@example.com | Phone: 123-456-7890">
+                    Thank you for choosing us for your adventure! Contact us at: travel@example.com
+                </div>
+            </footer>
+
+        </div>
+    </div>
+
+
+    <script>
+        // Data and State Management
+        let currentTripId = 'new-trip-' + crypto.randomUUID(); // Default ID for new trips
+        let globalPolicies = {}; // Stores the persistent default policies
+        const ITINERARIES_COLLECTION = 'itineraries';
+        const SETTINGS_COLLECTION = 'global-settings';
+
+        // --- Utility Functions ---
+
+        /**
+         * Converts a File object to a Base64 data URL.
+         * @param {File} file - The file to convert.
+         * @returns {Promise<string>} - Resolves with the Base64 URL.
+         */
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = error => reject(error);
+                reader.readAsDataURL(file);
+            });
+        }
+        
+        // --- Image/Theme Handlers (Features 1 & 3) ---
+
+        /**
+         * Sets a custom CSS property (for theme color).
+         * @param {string} color - The hex color code.
+         */
+        function setThemeColor(color) {
+            document.documentElement.style.setProperty('--primary-color', color);
+            document.getElementById('colorPicker').value = color;
+            saveSettings('themeColor', color);
+        }
+
+        /**
+         * Handles local file upload for the company logo.
+         * @param {FileList} files - The file list from the input.
+         */
+        async function handleLogoUpload(files) {
+            if (files.length > 0) {
+                try {
+                    const base64Url = await fileToBase64(files[0]);
+                    document.getElementById('companyLogo').src = base64Url;
+                    saveSettings('logoUrl', base64Url);
+                    // Also set as temporary watermark default
+                    updateWatermark(base64Url);
+                } catch (error) {
+                    console.error("Error uploading logo:", error);
+                }
+            }
+        }
+
+        /**
+         * Handles local file upload for the watermark.
+         * @param {FileList} files - The file list from the input.
+         */
+        async function handleWatermarkUpload(files) {
+            if (files.length > 0) {
+                try {
+                    const base64Url = await fileToBase64(files[0]);
+                    updateWatermark(base64Url);
+                } catch (error) {
+                    console.error("Error uploading watermark:", error);
+                }
+            }
+        }
+
+        /**
+         * Updates the watermark style property.
+         * @param {string} url - The URL (or Base64 string) of the watermark image.
+         */
+        function updateWatermark(url) {
+             document.documentElement.style.setProperty('--watermark-image-url', url ? `url('${url}')` : 'none');
+             saveSettings('watermarkUrl', url);
+        }
+
+        /**
+         * Handles image insertion into the image container (supporting file and URL).
+         */
+        async function insertImage() {
+            const fileInput = document.getElementById('imageInsertFileInput');
+            const urlInput = document.getElementById('imageInsertUrl');
+            let imageUrl = '';
+
+            if (fileInput.files.length > 0) {
+                // Handle file upload
+                try {
+                    imageUrl = await fileToBase64(fileInput.files[0]);
+                } catch (error) {
+                    console.error("Error processing image file:", error);
+                    return;
+                }
+            } else if (urlInput.value.trim()) {
+                // Handle URL
+                imageUrl = urlInput.value.trim();
+            } else {
+                console.warn("Please upload an image file OR enter a valid image URL.");
+                return;
+            }
+
+            const container = document.getElementById('imageContainer');
+            const newImageWrapper = document.createElement('div');
+            newImageWrapper.classList.add('w-full', 'relative', 'group', 'p-2', 'border', 'rounded-lg');
+            newImageWrapper.innerHTML = `
+                <img src="${imageUrl}" alt="Trip Visual" class="w-full h-auto rounded-md object-cover max-h-60" onerror="this.src='https://placehold.co/800x200/FF5733/FFFFFF?text=Invalid+Image'">
+                <button onclick="this.closest('.relative').remove()" class="absolute top-0 right-0 m-2 bg-red-600 text-white rounded-full h-6 w-6 flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition duration-300" title="Remove Image">&times;</button>
+                <input type="text" value="${imageUrl}" readonly class="text-xs w-full mt-2 text-center text-gray-500 bg-gray-50 border-none hidden">
+            `; // Hidden input stores the Base64/URL for saving
+            container.appendChild(newImageWrapper);
+            
+            // Clear inputs after insertion
+            fileInput.value = ''; 
+            urlInput.value = '';
+        }
+
+        /**
+         * Changes the main itinerary content theme.
+         * @param {string} themeName - e.g., 'minimal', 'modern', 'classic'.
+         */
+        function changeTheme(themeName) {
+            const content = document.getElementById('itineraryContent');
+            content.className = content.className.replace(/\btheme-[a-z]+\b/g, ''); // Remove existing themes
+            content.classList.add(`theme-${themeName}`);
+            document.getElementById('themeSelector').value = themeName;
+            saveSettings('themeName', themeName);
+        }
+
+
+        // --- Rich Text Editing (Feature 2) ---
+
+        /**
+         * Applies a style command to the selected text.
+         * @param {string} command - The execCommand name (e.g., 'bold', 'forecolor').
+         * @param {string} [value=null] - The command value (e.g., color code, font name).
+         */
+        function applyStyle(command, value = null) {
+            document.execCommand(command, false, value);
+        }
+
+        let currentEditableElement = null;
+        
+        // Function to show the toolbar when an editable element is focused
+        function handleFocus(event) {
+            currentEditableElement = event.target;
+            document.getElementById('textToolbar').classList.remove('hidden');
+        }
+
+        // Function to hide the toolbar when all editable elements lose focus
+        function handleBlur() {
+            setTimeout(() => {
+                if (!document.activeElement.closest('#textToolbar') && !document.activeElement.closest('.editable-content')) {
+                    document.getElementById('textToolbar').classList.add('hidden');
+                }
+            }, 100);
+        }
+        
+        // Set up event listeners for the editable elements
+        function setupEditableListeners() {
+             document.querySelectorAll('.editable-content').forEach(el => {
+                el.addEventListener('focus', handleFocus);
+                el.addEventListener('blur', handleBlur);
+            });
+        }
+
+
+        // --- Itinerary/Day Handlers ---
+
+        /**
+         * Adds a new day row to the itinerary table.
+         * @param {object} [data={}] - Optional data to pre-fill the row.
+         */
+        function addDay(data = {}) {
+            const body = document.getElementById('itineraryBody');
+            const dayCount = body.children.length + 1;
+
+            const row = document.createElement('tr');
+            row.classList.add('hover:bg-gray-50', 'text-sm');
+            row.innerHTML = `
+                <td class="px-3 py-3 whitespace-nowrap font-medium text-gray-900">Day ${dayCount}</td>
+                <td class="px-3 py-3 whitespace-nowrap text-gray-700">
+                    <span contenteditable="true" class="editable-content" data-placeholder="Date" data-field="date">${data.date || ''}</span>
+                </td>
+                <td class="px-3 py-3 text-gray-700">
+                    <span contenteditable="true" class="editable-content" data-placeholder="Hotel Name" data-field="hotel">${data.hotel || ''}</span>
+                </td>
+                <td class="px-3 py-3 text-gray-700">
+                    <span contenteditable="true" class="editable-content" data-placeholder="Sightseeing / Activities" data-field="sightseeing">${data.sightseeing || ''}</span>
+                </td>
+                <td class="px-3 py-3 text-right">
+                    <button onclick="removeDay(this)" class="text-red-500 hover:text-red-700 font-semibold" title="Remove Day">
+                        &times;
+                    </button>
+                </td>
+            `;
+            body.appendChild(row);
+            // Re-setup listeners for the new elements
+            setupEditableListeners();
+        }
+
+        /**
+         * Removes a day row from the itinerary table and updates subsequent day numbers.
+         * @param {HTMLElement} btn - The remove button element.
+         */
+        function removeDay(btn) {
+            const row = btn.closest('tr');
+            const body = row.closest('tbody');
+            row.remove();
+
+            // Re-label the remaining days
+            Array.from(body.children).forEach((r, index) => {
+                r.querySelector('td:first-child').textContent = `Day ${index + 1}`;
+            });
+        }
+
+        // --- Data Persistence (Firestore) Functions ---
+
+        /**
+         * Gets the Firestore document path for the current user's data.
+         * @param {string} collectionName
+         * @returns {string} The full path.
+         */
+        function getDocPath(collectionName) {
+            // Accessing globally exposed window variables
+            return `artifacts/${window.appId}/users/${window.currentUserId}/${collectionName}`;
+        }
+
+        /**
+         * Loads global settings/policies from Firestore.
+         */
+        async function loadGlobalSettings() {
+            if (!window.db) return;
+            // Uses window.doc and window.getDoc from the module script
+            const settingsRef = window.doc(window.db, getDocPath(SETTINGS_COLLECTION), 'defaults');
+
+            try {
+                const docSnap = await window.getDoc(settingsRef);
+                if (docSnap.exists()) {
+                    globalPolicies = docSnap.data().policies || {};
+                    const data = docSnap.data();
+                    
+                    const themeColor = data.themeColor || '#3b82f6';
+                    setThemeColor(themeColor);
+                    
+                    const themeName = data.themeName || 'minimal';
+                    changeTheme(themeName);
+                    
+                    document.getElementById('companyLogo').src = data.logoUrl || 'https://placehold.co/100x40/3b82f6/ffffff?text=Your+Logo';
+                    updateWatermark(data.watermarkUrl || document.getElementById('companyLogo').src);
+
+                    console.log("Global settings loaded.", globalPolicies);
+                } else {
+                    console.log("No global settings found. Using application defaults.");
+                }
+            } catch (error) {
+                console.error("Error loading global settings:", error);
+            }
+        }
+
+        /**
+         * Saves a single global setting (like theme color or watermark).
+         * @param {string} key - The setting key.
+         * @param {*} value - The setting value.
+         */
+        async function saveSettings(key, value) {
+             if (!window.db || !window.isAuthReady) return;
+
+             // Uses window.doc and window.setDoc from the module script
+             const settingsRef = window.doc(window.db, getDocPath(SETTINGS_COLLECTION), 'defaults');
+             try {
+                await window.setDoc(settingsRef, { [key]: value }, { merge: true });
+                // Note: The globalPolicies object is updated only when saving a full itinerary to capture policy changes.
+             } catch (error) {
+                console.error(`Error saving global setting ${key}:`, error);
+             }
+        }
+
+
+        /**
+         * Collects all editable data from the page into a single object.
+         * @returns {object} The collected itinerary data.
+         */
+        function collectItineraryData() {
+            // Collect Day-wise itinerary - NOTE: No rich text editing in the table cells, only plain text/numbers.
+            const days = Array.from(document.getElementById('itineraryBody').children).map((row, index) => {
+                const fields = {};
+                row.querySelectorAll('.editable-content').forEach((el) => {
+                     // Fields are hardcoded based on position in the row
+                     if (el.dataset.field === 'date') fields.date = el.textContent.trim();
+                     if (el.dataset.field === 'hotel') fields.hotel = el.textContent.trim();
+                     if (el.dataset.field === 'sightseeing') fields.sightseeing = el.textContent.trim();
+                });
+                return {
+                    day: index + 1,
+                    date: fields.date,
+                    hotel: fields.hotel,
+                    sightseeing: fields.sightseeing
+                };
+            });
+
+            // Collect Images
+            const images = Array.from(document.getElementById('imageContainer').querySelectorAll('img')).map(img => img.src);
+
+            // Collect Guest/Trip Details (NOTE: HTML content used for rich text fields)
+            const details = {};
+            details.title = document.getElementById('tripTitle').innerHTML.trim(); // Use innerHTML for rich text
+            details.guestName = document.querySelector('[data-placeholder="John Doe"]').innerHTML.trim();
+            details.contact = document.querySelector('[data-placeholder="+1 555-123-4567"]').innerHTML.trim();
+            details.adults = document.querySelector('[data-placeholder="2"]').innerHTML.trim();
+            details.kidsUnder5 = document.querySelector('[data-placeholder="1"]').innerHTML.trim();
+            details.kidsOver5 = document.querySelector('[data-placeholder="0"]').innerHTML.trim();
+            details.rooms = document.querySelector('[data-placeholder="1 Double"]').innerHTML.trim();
+            details.dates = document.querySelector('[data-placeholder="e.g., Dec 1 - Dec 10, 2025"]').innerHTML.trim();
+            details.duration = document.querySelector('[data-placeholder="e.g., 10 Days / 9 Nights"]').innerHTML.trim();
+            details.pickup = document.querySelector('[data-placeholder="e.g., Rome FCO Airport"]').innerHTML.trim();
+            details.dropoff = document.querySelector('[data-placeholder="e.g., Venice Marco Polo"]').innerHTML.trim();
+
+
+            // Collect Policies (Use innerHTML for rich text)
+            const policies = {
+                inclusions: document.getElementById('inclusions').innerHTML.trim(),
+                exclusions: document.getElementById('exclusions').innerHTML.trim(),
+                hotelPolicy: document.getElementById('hotelPolicy').innerHTML.trim(),
+                cancellationPolicy: document.getElementById('cancellationPolicy').innerHTML.trim(),
+                terms: document.getElementById('terms').innerHTML.trim(),
+                vehiclePolicy: document.getElementById('vehiclePolicy').innerHTML.trim(),
+                paymentDetails: document.getElementById('paymentDetails').innerHTML.trim(),
+                footerContent: document.getElementById('footerContent').innerHTML.trim()
+            };
+
+            const settings = {
+                themeColor: document.getElementById('colorPicker').value,
+                themeName: document.getElementById('themeSelector').value,
+                logoUrl: document.getElementById('companyLogo').src,
+                watermarkUrl: document.documentElement.style.getPropertyValue('--watermark-image-url').replace(/url\(['"]?([^'"]+)['"]?\)/, '$1') || '',
+            };
+
+            return { id: currentTripId, details, policies, days, images, settings, userId: window.currentUserId, timestamp: Date.now() };
+        }
+
+        /**
+         * Saves the current itinerary to Firestore.
+         */
+        async function saveItinerary() {
+            if (!window.db || !window.isAuthReady) {
+                 console.error("Firebase not ready. Cannot save data.");
+                 return;
+            }
+
+            const data = collectItineraryData();
+            // Uses window.doc from the module script
+            const tripRef = window.doc(window.db, getDocPath(ITINERARIES_COLLECTION), data.id);
+
+            try {
+                // Uses window.setDoc from the module script
+                await window.setDoc(tripRef, data, { merge: true });
+                
+                // If this was a brand new trip, update the ID to the one saved
+                if (currentTripId.startsWith('new-trip-')) {
+                    currentTripId = data.id; // It will remain the same ID generated, but logging this for clarity
+                }
+                
+                // Update global policies from current policies (This handles the "pre-filled upon first time filling" feature)
+                // Also update global policies if they were empty initially.
+                if (Object.keys(globalPolicies).length === 0 || !globalPolicies.inclusions) {
+                     await window.setDoc(window.doc(window.db, getDocPath(SETTINGS_COLLECTION), 'defaults'), { policies: data.policies }, { merge: true });
+                     globalPolicies = data.policies; // Update local cache
+                     console.log("Default global policies updated from first-time filling.");
+                }
+
+                document.getElementById('saveBtn').textContent = 'Saved!';
+                setTimeout(() => { document.getElementById('saveBtn').textContent = 'Save Itinerary'; }, 2000);
+                console.log("Itinerary saved successfully with ID:", data.id);
+
+
+            } catch (error) {
+                console.error("Error saving itinerary:", error);
+                document.getElementById('saveBtn').textContent = 'Save Failed!';
+                setTimeout(() => { document.getElementById('saveBtn').textContent = 'Save Itinerary'; }, 2000);
+            }
+        }
+
+        /**
+         * Renders the data from Firestore or defaults onto the UI.
+         * @param {object} data - The itinerary data object.
+         */
+        function renderItinerary(data) {
+            // Set simple details (Use innerHTML for rich text content)
+            document.getElementById('tripTitle').innerHTML = data.details.title || '<span class="text-primary">Customizable</span> Adventure Itinerary';
+            document.querySelector('[data-placeholder="John Doe"]').innerHTML = data.details.guestName || 'John Doe';
+            document.querySelector('[data-placeholder="+1 555-123-4567"]').innerHTML = data.details.contact || '+1 555-123-4567';
+            document.querySelector('[data-placeholder="2"]').innerHTML = data.details.adults || '2';
+            document.querySelector('[data-placeholder="1"]').innerHTML = data.details.kidsUnder5 || '1';
+            document.querySelector('[data-placeholder="0"]').innerHTML = data.details.kidsOver5 || '0';
+            document.querySelector('[data-placeholder="1 Double"]').innerHTML = data.details.rooms || '1 Double';
+            document.querySelector('[data-placeholder="e.g., Dec 1 - Dec 10, 2025"]').innerHTML = data.details.dates || 'Dec 1 - Dec 10, 2025';
+            document.querySelector('[data-placeholder="e.g., 10 Days / 9 Nights"]').innerHTML = data.details.duration || '10 Days / 9 Nights';
+            document.querySelector('[data-placeholder="e.g., Rome FCO Airport"]').innerHTML = data.details.pickup || 'Rome FCO Airport';
+            document.querySelector('[data-placeholder="e.g., Venice Marco Polo"]').innerHTML = data.details.dropoff || 'Venice Marco Polo';
+
+            // Set policies (use trip-specific policy if available, otherwise fall back to global default)
+            document.getElementById('inclusions').innerHTML = data.policies.inclusions || globalPolicies.inclusions || 'Please add inclusions.';
+            document.getElementById('exclusions').innerHTML = data.policies.exclusions || globalPolicies.exclusions || 'Please add exclusions.';
+            document.getElementById('hotelPolicy').innerHTML = data.policies.hotelPolicy || globalPolicies.hotelPolicy || 'Please add hotel policy.';
+            document.getElementById('cancellationPolicy').innerHTML = data.policies.cancellationPolicy || globalPolicies.cancellationPolicy || 'Please add cancellation policy.';
+            document.getElementById('terms').innerHTML = data.policies.terms || globalPolicies.terms || 'Please add terms and conditions.';
+            document.getElementById('vehiclePolicy').innerHTML = data.policies.vehiclePolicy || globalPolicies.vehiclePolicy || 'Please add vehicle policy.';
+            document.getElementById('paymentDetails').innerHTML = data.policies.paymentDetails || globalPolicies.paymentDetails || 'Please add payment details.';
+            document.getElementById('footerContent').innerHTML = data.policies.footerContent || 'Thank you for choosing us for your adventure! Contact us at: travel@example.com';
+
+            // Set settings
+            setThemeColor(data.settings.themeColor || '#3b82f6');
+            changeTheme(data.settings.themeName || 'minimal');
+
+            document.getElementById('companyLogo').src = data.settings.logoUrl || 'https://placehold.co/100x40/3b82f6/ffffff?text=Your+Logo';
+            
+            // Re-apply watermark
+            const watermarkSrc = data.settings.watermarkUrl || document.getElementById('companyLogo').src;
+            updateWatermark(watermarkSrc);
+
+
+            // Clear and render days
+            const body = document.getElementById('itineraryBody');
+            body.innerHTML = '';
+            (data.days || []).forEach(day => addDay(day));
+
+            // Clear and render images
+            document.getElementById('imageContainer').innerHTML = '';
+            (data.images || []).forEach(url => {
+                 // Simulate insertion for saved images
+                 const container = document.getElementById('imageContainer');
+                 const newImageWrapper = document.createElement('div');
+                 newImageWrapper.classList.add('w-full', 'relative', 'group', 'p-2', 'border', 'rounded-lg');
+                 newImageWrapper.innerHTML = `
+                     <img src="${url}" alt="Trip Visual" class="w-full h-auto rounded-md object-cover max-h-60" onerror="this.src='https://placehold.co/800x200/FF5733/FFFFFF?text=Invalid+Image'">
+                     <button onclick="this.closest('.relative').remove()" class="absolute top-0 right-0 m-2 bg-red-600 text-white rounded-full h-6 w-6 flex items-center justify-center text-xs opacity-0 group-hover:opacity-100 transition duration-300" title="Remove Image">&times;</button>
+                     <input type="text" value="${url}" readonly class="text-xs w-full mt-2 text-center text-gray-500 bg-gray-50 border-none hidden">
+                 `;
+                 container.appendChild(newImageWrapper);
+            });
+        }
+
+        // --- PDF Generation ---
+
+        /**
+         * Generates and downloads the current itinerary as a PDF.
+         */
+        function downloadPDF() {
+            const content = document.getElementById('itineraryContent');
+            const title = document.getElementById('tripTitle').textContent.trim() || 'Travel Itinerary';
+            const pdfButton = document.getElementById('pdfBtn');
+
+            pdfButton.textContent = 'Generating...';
+            pdfButton.disabled = true;
+
+            // Use window.jspdf.jsPDF for compatibility
+            const { jsPDF } = window.jspdf;
+
+            // Set a specific width for PDF generation to control scaling
+            const pdfWidth = 210; // A4 width in mm
+
+            html2canvas(content, {
+                scale: 2, // Increase scale for better resolution
+                useCORS: true, // Crucial for external images (logos, etc.)
+                logging: false,
+                letterRendering: true,
+                allowTaint: true,
+            }).then(canvas => {
+                const imgData = canvas.toDataURL('image/jpeg', 1.0);
+                const imgProps = canvas.width / canvas.height;
+                const pdfHeight = pdfWidth / imgProps;
+
+                // Initialize PDF
+                const pdf = new jsPDF('p', 'mm', 'a4');
+                const margin = 5;
+
+                // Add image to PDF
+                pdf.addImage(imgData, 'JPEG', margin, margin, pdfWidth - (2 * margin), pdfHeight - (2 * margin));
+
+                pdf.save(`${title.replace(/[^a-z0-9]/gi, '_')}.pdf`);
+
+                pdfButton.textContent = 'Download PDF';
+                pdfButton.disabled = false;
+            }).catch(error => {
+                console.error("PDF generation failed:", error);
+                pdfButton.textContent = 'PDF Failed (Check Console)';
+                pdfButton.disabled = false;
+            });
+        }
+
+
+        // --- Initialization and Event Listeners ---
+
+        window.initializeApp = async function() {
+            if (!window.db) {
+                console.error("Application not initialized due to missing Firebase config.");
+                return;
+            }
+
+            // 1. Load Global Defaults
+            await loadGlobalSettings();
+
+            // 2. Load or Initialize Trip Data
+            const defaultTripData = collectItineraryData();
+            renderItinerary(defaultTripData);
+
+            // 3. Set Event Listeners
+            document.getElementById('colorPicker').addEventListener('input', (e) => {
+                setThemeColor(e.target.value);
+            });
+            document.getElementById('addDayBtn').addEventListener('click', () => addDay());
+            document.getElementById('saveBtn').addEventListener('click', saveItinerary);
+            document.getElementById('pdfBtn').addEventListener('click', downloadPDF);
+            
+            // Set up rich text listeners for all editable areas
+            setupEditableListeners();
+
+            // Add initial rows if the body is empty (for a nice starting view)
+            if (document.getElementById('itineraryBody').children.length === 0) {
+                 addDay({ date: 'Day 1', hotel: 'Local Stay', sightseeing: 'Local Sightseeing' });
+                 addDay({ date: 'Day 2', hotel: 'Transfer', sightseeing: 'Travel to next destination' });
+            }
+            console.log("App ready. Current User ID:", window.currentUserId);
+        }
+
+        // Add a safety check in case the script runs before Firebase is ready
+        if (typeof window.initializeApp === 'function' && window.isAuthReady) {
+            window.initializeApp();
+        }
+
+    </script>
+</body>
+</html>
